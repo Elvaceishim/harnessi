@@ -6,16 +6,21 @@ class ToolManager:
     def __init__(self):
         self.tools: dict[str, Callable] = {}
         self.allowed_tools: set[str] = set()
+        self.retry_safe_tools: set[str] = set()
 
     def register_tool(
         self,
         name: str,
         function: Callable,
+        retry_safe: bool = False,
     ) -> None:
         if name in self.tools:
             raise ValueError(f"Tool '{name}' is already registered.")
 
         self.tools[name] = function
+
+        if retry_safe:
+            self.retry_safe_tools.add(name)
 
     def grant_permission(self, name: str) -> None:
         if name not in self.tools:
@@ -37,3 +42,8 @@ class ToolManager:
             )
 
         return self.tools[name](**arguments)
+
+    def is_retry_safe(self, name: str) -> bool:
+        """Check whether a registered tool is safe to retry."""
+
+        return name in self.retry_safe_tools

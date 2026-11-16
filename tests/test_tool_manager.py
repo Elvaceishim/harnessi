@@ -54,3 +54,17 @@ def test_reject_duplicate_registration(manager):
 def test_reject_permission_for_unregistered_tool(manager):
     with pytest.raises(ValueError):
         manager.grant_permission("browser")
+
+
+def test_register_tool_as_retry_safe(manager):
+    manager.register_tool(
+        "safe_calculator",
+        evaluate_expression,
+        retry_safe=True,
+    )
+
+    assert manager.is_retry_safe("safe_calculator") is True
+
+
+def test_tools_are_not_retry_safe_by_default(manager):
+    assert manager.is_retry_safe("calculator") is False
