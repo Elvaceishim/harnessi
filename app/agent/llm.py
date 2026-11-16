@@ -32,3 +32,20 @@ def generate_response(task: str) -> str:
     )
 
     return response.choices[0].message.content or ""
+
+
+def generate_completion(messages: list, tools: list | None = None):
+    """Send messages to the LLM, optionally providing available tools."""
+
+    request = {
+        "model": MODEL,
+        "messages": messages,
+    }
+
+    if tools:
+        request["tools"] = tools
+        request["tool_choice"] = "auto"
+
+    response = client.chat.completions.create(**request)
+
+    return response.choices[0].message
