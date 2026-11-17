@@ -13,6 +13,7 @@ def execute_with_retry(
     function: Callable,
     arguments: dict,
     retry_safe: bool = False,
+    on_retry: Callable | None = None,
 ) -> dict:
     """Execute a tool with bounded retries for transient errors."""
 
@@ -40,6 +41,12 @@ def execute_with_retry(
             )
 
             if should_retry:
+                if on_retry:
+                    on_retry(
+                        attempt=attempts,
+                        error_type=classification["error_type"],
+                    )
+
                 time.sleep(RETRY_DELAY_SECONDS)
                 continue
 

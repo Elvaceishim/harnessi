@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.agent.agent import run_agent
+from app.observability.logger import ExecutionLogger
 
 
 def make_tool_call(call_id, expression):
@@ -166,3 +167,289 @@ def test_agent_returns_tool_error_to_llm(monkeypatch):
     assert error_result["recoverable"] is False
     assert "Unsupported mathematical operation" in error_result["error"]
 
+
+def test_agent_records_successful_execution_events(monkeypatch):
+    def mock_generate_completion(messages, tools=None):
+        return SimpleNamespace(
+            content="The answer is 42.",
+            tool_calls=None,
+        )
+
+    monkeypatch.setattr(
+        "app.agent.agent.generate_completion",
+        mock_generate_completion,
+    )
+
+    logger = ExecutionLogger()
+
+    result = run_agent(
+        "What is the answer?",
+        logger=logger,
+    )
+
+    events = logger.get_events()
+    event_types = [event["event_type"] for event in events]
+
+    assert result == "The answer is 42."
+    assert event_types == [
+        "execution_started",
+        "execution_completed",
+    ]
+
+    assert all(
+        event["execution_id"] == logger.execution_id
+        for event in events
+    )
+
+
+def test_agent_records_successful_tool_execution(monkeypatch):
+    responses = [
+        SimpleNamespace(
+            content=None,
+            tool_calls=[
+                make_tool_call("call_1", "245 * 18")
+            ],
+        ),
+        SimpleNamespace(
+            content="The answer is 4410.",
+            tool_calls=None,
+        ),
+    ]
+
+    def mock_generate_completion(messages, tools=None):
+        return responses.pop(0)
+
+    monkeypatch.setattr(
+        "app.agent.agent.generate_completion",
+        mock_generate_completion,
+    )
+
+    logger = ExecutionLogger()
+
+    result = run_agent(
+        "Calculate 245 multiplied by 18.",
+        logger=logger,
+    )
+
+    events = logger.get_events()
+    event_types = [event["event_type"] for event in events]
+
+    assert result == "The answer is 4410."
+
+    assert event_types == [
+        "execution_started",
+        "tool_called",
+        "tool_succeeded",
+        "execution_completed",
+    ]
+
+    tool_success = events[2]
+
+    assert tool_success["details"]["tool_name"] == "calculator"
+    assert tool_success["details"]["attempts"] == 1
+
+
+def test_agent_records_failed_tool_execution(monkeypatch):
+    responses = [
+        SimpleNamespace(
+            content=None,
+            tool_calls=[
+                make_tool_call("call_1", "245 ** 18")
+            ],
+        ),
+        SimpleNamespace(
+            content="Exponentiation is not supported.",
+            tool_calls=None,
+        ),
+    ]
+
+    def mock_generate_completion(messages, tools=None):
+        return responses.pop(0)
+
+    monkeypatch.setattr(
+        "app.agent.agent.generate_completion",
+        mock_generate_completion,
+    )
+
+    logger = ExecutionLogger()
+
+    result = run_agent(
+        "Calculate 245 raised to the power of 18.",
+        logger=logger,
+    )
+
+    events = logger.get_events()
+    event_types = [event["event_type"] for event in events]
+
+    assert result == "Exponentiation is not supported."
+
+    assert event_types == [
+        "execution_started",
+        "tool_called",
+        "tool_failed",
+        "execution_completed",
+    ]
+
+    tool_failure = events[2]
+
+    assert tool_failure["details"]["tool_name"] == "calculator"
+    assert tool_failure["details"]["error_type"] == "validation"
+
+
+def test_agent_records_tool_retry_event(monkeypatch):
+    responses = [
+        SimpleNamespace(
+            content=None,
+            tool_calls=[
+                make_tool_call("call_1", "245 * 18")
+            ],
+        ),
+        SimpleNamespace(
+            content="The answer is 4410.",
+            tool_calls=None,
+        ),
+    ]
+
+    def mock_generate_completion(messages, tools=None):
+        return responses.pop(0)
+
+    monkeypatch.setattr(
+        "app.agent.agent.generate_completion",
+        mock_generate_completion,
+    )
+
+    # Simulate a transient failure followed by success.
+    attempts = 0
+
+    def flaky_calculator(expression):
+        nonlocal attempts
+        attempts += 1
+
+        if attempts == 1:
+            raise ConnectionError("Temporary connection failure")
+
+        return 4410
+
+    monkeypatch.setattr(
+        "app.agent.agent.evaluate_expression",
+        flaky_calculator,
+    )
+
+    # Avoid waiting for the real retry delay.
+    monkeypatch.setattr(
+        "app.harness.retry_handler.time.sleep",
+        lambda seconds: None,
+    )
+
+    logger = ExecutionLogger()
+
+    result = run_agent(
+        "Calculate 245 multiplied by 18.",
+        logger=logger,
+    )
+
+    events = logger.get_events()
+    event_types = [event["event_type"] for event in events]
+
+    assert result == "The answer is 4410."
+    assert attempts == 2
+
+    assert event_types == [
+        "execution_started",
+        "tool_called",
+        "tool_retry",
+        "tool_succeeded",
+        "execution_completed",
+    ]
+
+    retry_event = events[2]
+
+    assert retry_event["details"] == {
+        "tool_name": "calculator",
+        "attempt": 1,
+        "error_type": "transient",
+    }
+
+    assert events[3]["details"]["attempts"] == 2
+
+
+def test_agent_records_unexpected_execution_failure(monkeypatch):
+    def mock_generate_completion(messages, tools=None):
+        raise ConnectionError("LLM connection failed")
+
+    monkeypatch.setattr(
+        "app.agent.agent.generate_completion",
+        mock_generate_completion,
+    )
+
+    logger = ExecutionLogger()
+
+    with pytest.raises(
+        ConnectionError,
+        match="LLM connection failed",
+    ):
+        run_agent(
+            "Explain context engineering.",
+            logger=logger,
+        )
+
+    events = logger.get_events()
+    event_types = [event["event_type"] for event in events]
+
+    assert event_types == [
+        "execution_started",
+        "execution_failed",
+    ]
+
+    failure_event = events[1]
+
+    assert failure_event["details"]["reason"] == (
+        "unexpected_execution_error"
+    )
+    assert failure_event["details"]["tool_calls"] == 0
+    assert failure_event["details"]["duration_seconds"] >= 0
+
+    assert all(
+        event["execution_id"] == logger.execution_id
+        for event in events
+    )
+
+
+def test_agent_records_tool_budget_failure(monkeypatch):
+    tool_calls = [
+        make_tool_call(f"call_{i}", "2 + 2")
+        for i in range(4)
+    ]
+
+    def mock_generate_completion(messages, tools=None):
+        return SimpleNamespace(
+            content=None,
+            tool_calls=tool_calls,
+        )
+
+    monkeypatch.setattr(
+        "app.agent.agent.generate_completion",
+        mock_generate_completion,
+    )
+
+    logger = ExecutionLogger()
+
+    result = run_agent(
+        "Perform several calculations.",
+        logger=logger,
+    )
+
+    events = logger.get_events()
+    event_types = [event["event_type"] for event in events]
+
+    assert "maximum tool execution budget" in result
+
+    assert event_types[-1] == "execution_failed"
+
+    failure_event = events[-1]
+
+    assert failure_event["details"]["reason"] == (
+        "tool_execution_budget_exceeded"
+    )
+    assert failure_event["details"]["tool_calls"] == 3
+    assert failure_event["details"]["duration_seconds"] >= 0

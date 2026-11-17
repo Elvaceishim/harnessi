@@ -7,6 +7,8 @@ from app.tools.calculator import evaluate_expression
 from app.tools.schemas import CALCULATOR_TOOL
 from app.harness.error_handler import classify_error
 from app.harness.retry_handler import execute_with_retry
+from time import perf_counter
+from app.observability.logger import ExecutionLogger
 
 MAX_TOOL_CALLS_PER_TASK = 3
 
@@ -58,6 +60,7 @@ def execute_tool(
     tool_manager: ToolManager,
     tool_name: str,
     arguments: dict,
+    logger: ExecutionLogger | None = None,
 ) -> dict:
     """Execute an authorised tool with bounded retries."""
 
@@ -76,10 +79,22 @@ def execute_tool(
                 arguments=tool_arguments,
             )
 
+        def log_retry(attempt: int, error_type: str) -> None:
+            if logger:
+                logger.log_event(
+                    "tool_retry",
+                    {
+                        "tool_name": tool_name,
+                        "attempt": attempt,
+                        "error_type": error_type,
+                    },
+                )
+
         return execute_with_retry(
             function=execute_registered_tool,
             arguments=arguments,
             retry_safe=tool_manager.is_retry_safe(tool_name),
+            on_retry=log_retry,
         )
 
     except Exception as exc:
@@ -98,88 +113,167 @@ def execute_tool(
             **classification,
         }
 
-def run_agent(task: str) -> str:
-    """Execute a task with bounded, multi-round tool calling."""
+
+def run_agent(
+    task: str,
+    logger: ExecutionLogger | None = None,
+) -> str:
+    """Execute a task and record its execution lifecycle."""
 
     if not task.strip():
         raise ValueError("Task cannot be empty.")
 
-    tool_manager = create_tool_manager()
-
-    messages = [
-        {
-            "role": "user",
-            "content": task,
-        }
-    ]
-
+    execution_logger = logger or ExecutionLogger()
+    start_time = perf_counter()
     total_tool_calls = 0
 
-    while True:
-        response = generate_completion(
-            messages=messages,
-            tools=[CALCULATOR_TOOL],
-        )
+    execution_logger.log_event(
+        "execution_started",
+        {
+            "task_length": len(task),
+        },
+    )
 
-        # The LLM has completed the task.
-        if not response.tool_calls:
-            return response.content or ""
+    try:
+        tool_manager = create_tool_manager()
 
-        # Preserve the assistant's tool-call request.
-        messages.append(
+        messages = [
             {
-                "role": "assistant",
-                "content": response.content,
-                "tool_calls": [
-                    {
-                        "id": call.id,
-                        "type": "function",
-                        "function": {
-                            "name": call.function.name,
-                            "arguments": call.function.arguments,
-                        },
-                    }
-                    for call in response.tool_calls
-                ],
+                "role": "user",
+                "content": task,
             }
-        )
+        ]
 
-        for call in response.tool_calls:
+        while True:
+            response = generate_completion(
+                messages=messages,
+                tools=[CALCULATOR_TOOL],
+            )
 
-            # Enforce a total execution budget.
-            if total_tool_calls >= MAX_TOOL_CALLS_PER_TASK:
-                return (
-                    "I couldn't complete the task because "
-                    "the maximum tool execution budget was exceeded."
+            # The LLM has completed the task.
+            if not response.tool_calls:
+                result = response.content or ""
+
+                execution_logger.log_event(
+                    "execution_completed",
+                    {
+                        "status": "completed",
+                        "tool_calls": total_tool_calls,
+                        "duration_seconds": (
+                            perf_counter() - start_time
+                        ),
+                    },
                 )
 
-            total_tool_calls += 1
+                return result
 
-            tool_name = call.function.name
-
-            try:
-                arguments = validate_tool_arguments(
-                    tool_name=tool_name,
-                    raw_arguments=call.function.arguments,
-                )
-
-                result = execute_tool(
-                    tool_manager=tool_manager,
-                    tool_name=tool_name,
-                    arguments=arguments,
-                )
-
-            except (ValueError, PermissionError) as exc:
-                result = {
-                    "success": False,
-                    "error": str(exc),
-                    "recoverable": False,
-                }
-
+            # Preserve the assistant's tool-call request.
             messages.append(
                 {
-                    "role": "tool",
-                    "tool_call_id": call.id,
-                    "content": json.dumps(result),
+                    "role": "assistant",
+                    "content": response.content,
+                    "tool_calls": [
+                        {
+                            "id": call.id,
+                            "type": "function",
+                            "function": {
+                                "name": call.function.name,
+                                "arguments": call.function.arguments,
+                            },
+                        }
+                        for call in response.tool_calls
+                    ],
                 }
             )
+
+            for call in response.tool_calls:
+
+                if total_tool_calls >= MAX_TOOL_CALLS_PER_TASK:
+                    execution_logger.log_event(
+                        "execution_failed",
+                        {
+                            "reason": "tool_execution_budget_exceeded",
+                            "tool_calls": total_tool_calls,
+                            "duration_seconds": (
+                                perf_counter() - start_time
+                            ),
+                        },
+                    )
+
+                    return (
+                        "I couldn't complete the task because "
+                        "the maximum tool execution budget was exceeded."
+                    )
+
+                total_tool_calls += 1
+
+                tool_name = call.function.name
+
+                execution_logger.log_event(
+                    "tool_called",
+                    {
+                        "tool_name": tool_name,
+                        "tool_call_id": call.id,
+                    },
+                )
+
+                try:
+                    arguments = validate_tool_arguments(
+                        tool_name=tool_name,
+                        raw_arguments=call.function.arguments,
+                    )
+
+                    tool_result = execute_tool(
+                        tool_manager=tool_manager,
+                        tool_name=tool_name,
+                        arguments=arguments,
+                        logger=execution_logger,
+                    )
+
+                except (ValueError, PermissionError) as exc:
+                    tool_result = {
+                        "success": False,
+                        "error": str(exc),
+                        "recoverable": False,
+                    }
+
+                if tool_result["success"]:
+                    execution_logger.log_event(
+                        "tool_succeeded",
+                        {
+                            "tool_name": tool_name,
+                            "attempts": tool_result.get("attempts", 0),
+                        },
+                    )
+                else:
+                    execution_logger.log_event(
+                        "tool_failed",
+                        {
+                            "tool_name": tool_name,
+                            "error_type": tool_result.get(
+                                "error_type",
+                                "validation",
+                            ),
+                            "attempts": tool_result.get("attempts", 0),
+                        },
+                    )
+
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call.id,
+                        "content": json.dumps(tool_result),
+                    }
+                )
+
+    except Exception:
+        execution_logger.log_event(
+            "execution_failed",
+            {
+                "reason": "unexpected_execution_error",
+                "tool_calls": total_tool_calls,
+                "duration_seconds": perf_counter() - start_time,
+            },
+        )
+        raise
+
