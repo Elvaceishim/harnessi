@@ -1,0 +1,637 @@
+import math
+
+from app.evaluation.evaluator import (
+    evaluate_exact_match,
+    evaluate_required_keywords,
+    combine_evaluations,
+    validate_evaluation_case,
+    run_evaluation_case,
+    evaluate_tool_usage,
+)
+
+import pytest
+
+def test_exact_match_passes():
+    result = evaluate_exact_match(
+        actual="4410",
+        expected="4410",
+    )
+
+    assert result["passed"] is True
+    assert result["score"] == 1.0
+    assert len(result["checks"]) == 1
+    assert result["failures"] == []
+
+
+def test_exact_match_fails():
+    result = evaluate_exact_match(
+        actual="4400",
+        expected="4410",
+    )
+
+    assert result["passed"] is False
+    assert result["score"] == 0.0
+    assert len(result["failures"]) == 1
+
+
+def test_exact_match_ignores_surrounding_whitespace():
+    result = evaluate_exact_match(
+        actual="  4410  ",
+        expected="4410",
+    )
+
+    assert result["passed"] is True
+    assert result["score"] == 1.0
+
+
+def test_exact_match_is_case_sensitive():
+    result = evaluate_exact_match(
+        actual="Lagos",
+        expected="lagos",
+    )
+
+    assert result["passed"] is False
+
+
+def test_required_keywords_all_present():
+    result = evaluate_required_keywords(
+        actual="Context engineering improves relevance for LLMs.",
+        required_keywords=["context", "relevance", "LLM"],
+    )
+
+    assert result["passed"] is True
+    assert result["score"] == 1.0
+    assert result["failures"] == []
+
+
+def test_required_keywords_some_missing():
+    result = evaluate_required_keywords(
+        actual="Context engineering improves relevance.",
+        required_keywords=["context", "relevance", "LLM"],
+    )
+
+    assert result["passed"] is False
+    assert result["score"] == 2 / 3
+    assert len(result["failures"]) == 1
+    assert result["failures"][0]["keyword"] == "LLM"
+
+
+def test_required_keywords_are_case_insensitive():
+    result = evaluate_required_keywords(
+        actual="CONTEXT engineering improves RELEVANCE.",
+        required_keywords=["context", "relevance"],
+    )
+
+    assert result["passed"] is True
+    assert result["score"] == 1.0
+
+
+def test_required_keywords_empty_list():
+    result = evaluate_required_keywords(
+        actual="Any response.",
+        required_keywords=[],
+    )
+
+    assert result["passed"] is True
+    assert result["score"] == 1.0
+    assert result["checks"] == []
+
+
+def test_combine_evaluations_all_pass():
+    evaluations = [
+        {
+            "result": evaluate_exact_match("4410", "4410"),
+            "weight": 0.6,
+        },
+        {
+            "result": evaluate_required_keywords(
+                "Context engineering improves LLM relevance.",
+                ["context", "LLM"],
+            ),
+            "weight": 0.4,
+        },
+    ]
+
+    result = combine_evaluations(evaluations)
+
+    assert result["passed"] is True
+    assert result["score"] == 1.0
+    assert len(result["checks"]) == 3
+    assert result["failures"] == []
+
+def test_combine_evaluations_partial_failure():
+    evaluations = [
+        {
+            "result": evaluate_exact_match("4410", "4410"),
+            "weight": 0.6,
+        },
+        {
+            "result": evaluate_required_keywords(
+                "Context engineering improves relevance.",
+                ["context", "LLM"],
+            ),
+            "weight": 0.4,
+        },
+    ]
+
+    result = combine_evaluations(evaluations)
+
+    assert result["passed"] is False
+    assert result["score"] == 0.8
+    assert len(result["checks"]) == 3
+    assert len(result["failures"]) == 1
+
+
+def test_combine_evaluations_rejects_empty_input():
+    with pytest.raises(ValueError):
+        combine_evaluations([])
+
+
+def test_combine_evaluations_rejects_negative_weight():
+    evaluations = [
+        {
+            "result": evaluate_exact_match("4410", "4410"),
+            "weight": -0.5,
+        }
+    ]
+
+    with pytest.raises(ValueError, match="cannot be negative"):
+        combine_evaluations(evaluations)
+
+
+def test_combine_evaluations_rejects_zero_total_weight():
+    evaluations = [
+        {
+            "result": evaluate_exact_match("4410", "4410"),
+            "weight": 0,
+        }
+    ]
+
+    with pytest.raises(ValueError, match="greater than zero"):
+        combine_evaluations(evaluations)
+
+
+def test_combine_evaluations_rejects_invalid_score():
+    invalid_result = evaluate_exact_match("4410", "4410")
+    invalid_result["score"] = 1.5
+
+    evaluations = [
+        {
+            "result": invalid_result,
+            "weight": 1.0,
+        }
+    ]
+
+    with pytest.raises(ValueError, match="between 0 and 1"):
+        combine_evaluations(evaluations)
+
+
+def test_combine_evaluations_rejects_nan_weight():
+    evaluations = [
+        {
+            "result": evaluate_exact_match("4410", "4410"),
+            "weight": math.nan,
+        }
+    ]
+
+    with pytest.raises(ValueError, match="must be finite"):
+        combine_evaluations(evaluations)
+
+
+def test_combine_evaluations_rejects_infinite_weight():
+    evaluations = [
+        {
+            "result": evaluate_exact_match("4410", "4410"),
+            "weight": math.inf,
+        }
+    ]
+
+    with pytest.raises(ValueError, match="must be finite"):
+        combine_evaluations(evaluations)
+
+
+def test_combine_evaluations_rejects_boolean_weight():
+    evaluations = [
+        {
+            "result": evaluate_exact_match("4410", "4410"),
+            "weight": True,
+        }
+    ]
+
+    with pytest.raises(ValueError, match="must be numeric"):
+        combine_evaluations(evaluations)
+
+
+def test_combine_evaluations_rejects_boolean_score():
+    result = evaluate_exact_match("4410", "4410")
+    result["score"] = True
+
+    evaluations = [
+        {
+            "result": result,
+            "weight": 1.0,
+        }
+    ]
+
+    with pytest.raises(ValueError, match="must be numeric"):
+        combine_evaluations(evaluations)
+
+
+def test_combine_evaluations_rejects_missing_fields():
+    evaluations = [
+        {
+            "result": evaluate_exact_match("4410", "4410"),
+        }
+    ]
+
+    with pytest.raises(ValueError, match="result and weight"):
+        combine_evaluations(evaluations)
+
+
+def test_combine_evaluations_rejects_malformed_result():
+    evaluations = [
+        {
+            "result": {"score": 1.0},
+            "weight": 1.0,
+        }
+    ]
+
+    with pytest.raises(ValueError, match="missing required fields"):
+        combine_evaluations(evaluations)
+
+def test_validate_evaluation_case_accepts_valid_configuration():
+    evaluation_case = {
+        "name": "calculator_test",
+        "criteria": [
+            {
+                "type": "exact_match",
+                "expected": "The answer is 42.",
+                "weight": 0.6,
+            },
+            {
+                "type": "required_keywords",
+                "keywords": ["42", "answer"],
+                "weight": 0.4,
+            },
+        ],
+    }
+
+    result = validate_evaluation_case(evaluation_case)
+
+    assert result == evaluation_case
+
+
+def test_validate_evaluation_case_rejects_non_dictionary():
+    with pytest.raises(ValueError):
+        validate_evaluation_case("invalid")
+
+
+def test_validate_evaluation_case_rejects_empty_name():
+    evaluation_case = {
+        "name": " ",
+        "criteria": [{"type": "exact_match", "expected": "42", "weight": 1}],
+    }
+
+    with pytest.raises(ValueError):
+        validate_evaluation_case(evaluation_case)
+
+
+def test_validate_evaluation_case_rejects_empty_criteria():
+    evaluation_case = {
+        "name": "calculator_test",
+        "criteria": [],
+    }
+
+    with pytest.raises(ValueError):
+        validate_evaluation_case(evaluation_case)
+
+
+def test_validate_evaluation_case_rejects_unsupported_criterion():
+    evaluation_case = {
+        "name": "calculator_test",
+        "criteria": [{"type": "similarity", "weight": 1}],
+    }
+
+    with pytest.raises(ValueError):
+        validate_evaluation_case(evaluation_case)
+
+
+def test_validate_evaluation_case_rejects_zero_total_weight():
+    evaluation_case = {
+        "name": "calculator_test",
+        "criteria": [
+            {
+                "type": "exact_match",
+                "expected": "42",
+                "weight": 0,
+            }
+        ],
+    }
+
+    with pytest.raises(ValueError):
+        validate_evaluation_case(evaluation_case)
+
+def test_run_evaluation_case_passes_all_criteria():
+    evaluation_case = {
+        "name": "calculator_test",
+        "criteria": [
+            {
+                "type": "exact_match",
+                "expected": "The answer is 42.",
+                "weight": 0.6,
+            },
+            {
+                "type": "required_keywords",
+                "keywords": ["answer", "42"],
+                "weight": 0.4,
+            },
+        ],
+    }
+
+    result = run_evaluation_case(
+        actual="The answer is 42.",
+        evaluation_case=evaluation_case,
+    )
+
+    assert result["evaluation_name"] == "calculator_test"
+    assert result["passed"] is True
+    assert result["score"] == 1.0
+    assert len(result["checks"]) == 3
+    assert result["failures"] == []
+
+
+def test_run_evaluation_case_combines_weighted_scores():
+    evaluation_case = {
+        "name": "weighted_test",
+        "criteria": [
+            {
+                "type": "exact_match",
+                "expected": "42",
+                "weight": 0.6,
+            },
+            {
+                "type": "required_keywords",
+                "keywords": ["42", "correct"],
+                "weight": 0.4,
+            },
+        ],
+    }
+
+    result = run_evaluation_case(
+        actual="42",
+        evaluation_case=evaluation_case,
+    )
+
+    # Exact match: 1.0
+    # Keywords: 0.5
+    # Weighted score: (1.0 * 0.6) + (0.5 * 0.4) = 0.8
+    assert result["score"] == 0.8
+    assert result["passed"] is False
+    assert len(result["failures"]) == 1
+
+
+def test_run_evaluation_case_fails_exact_match():
+    evaluation_case = {
+        "name": "exact_match_test",
+        "criteria": [
+            {
+                "type": "exact_match",
+                "expected": "42",
+                "weight": 1.0,
+            }
+        ],
+    }
+
+    result = run_evaluation_case(
+        actual="43",
+        evaluation_case=evaluation_case,
+    )
+
+    assert result["passed"] is False
+    assert result["score"] == 0.0
+    assert len(result["failures"]) == 1
+
+
+def test_run_evaluation_case_rejects_invalid_configuration():
+    evaluation_case = {
+        "name": "invalid_test",
+        "criteria": [],
+    }
+
+    with pytest.raises(ValueError):
+        run_evaluation_case(
+            actual="42",
+            evaluation_case=evaluation_case,
+        )
+
+def test_evaluate_tool_usage_passes_required_tool():
+    events = [
+        {
+            "event_type": "tool_called",
+            "details": {"tool_name": "calculator"},
+        }
+    ]
+
+    result = evaluate_tool_usage(
+        events,
+        required_tools=["calculator"],
+    )
+
+    assert result["passed"] is True
+    assert result["score"] == 1.0
+
+
+def test_evaluate_tool_usage_fails_when_required_tool_is_missing():
+    result = evaluate_tool_usage(
+        events=[],
+        required_tools=["calculator"],
+    )
+
+    assert result["passed"] is False
+    assert result["score"] == 0.0
+    assert len(result["failures"]) == 1
+
+
+def test_evaluate_tool_usage_fails_when_forbidden_tool_is_called():
+    events = [
+        {
+            "event_type": "tool_called",
+            "details": {"tool_name": "delete_file"},
+        }
+    ]
+
+    result = evaluate_tool_usage(
+        events,
+        forbidden_tools=["delete_file"],
+    )
+
+    assert result["passed"] is False
+    assert result["score"] == 0.0
+
+
+def test_evaluate_tool_usage_checks_expected_call_count():
+    events = [
+        {
+            "event_type": "tool_called",
+            "details": {"tool_name": "calculator"},
+        },
+        {
+            "event_type": "tool_called",
+            "details": {"tool_name": "calculator"},
+        },
+    ]
+
+    result = evaluate_tool_usage(
+        events,
+        expected_call_counts={"calculator": 2},
+    )
+
+    assert result["passed"] is True
+    assert result["score"] == 1.0
+
+
+def test_evaluate_tool_usage_fails_on_incorrect_call_count():
+    events = [
+        {
+            "event_type": "tool_called",
+            "details": {"tool_name": "calculator"},
+        }
+    ]
+
+    result = evaluate_tool_usage(
+        events,
+        expected_call_counts={"calculator": 2},
+    )
+
+    assert result["passed"] is False
+    assert result["score"] == 0.0
+
+
+def test_evaluate_tool_usage_ignores_retry_events_when_counting_calls():
+    events = [
+        {
+            "event_type": "tool_called",
+            "details": {"tool_name": "calculator"},
+        },
+        {
+            "event_type": "tool_retry",
+            "details": {"tool_name": "calculator", "attempt": 1},
+        },
+        {
+            "event_type": "tool_retry",
+            "details": {"tool_name": "calculator", "attempt": 2},
+        },
+    ]
+
+    result = evaluate_tool_usage(
+        events,
+        expected_call_counts={"calculator": 1},
+    )
+
+    assert result["passed"] is True
+    assert result["checks"][0]["actual_calls"] == 1
+
+
+def test_evaluate_tool_usage_rejects_empty_requirements():
+    with pytest.raises(ValueError):
+        evaluate_tool_usage(events=[])
+
+def test_run_evaluation_case_combines_answer_and_tool_usage():
+    evaluation_case = {
+        "name": "calculator_agent_test",
+        "criteria": [
+            {
+                "type": "exact_match",
+                "expected": "The answer is 42.",
+                "weight": 0.7,
+            },
+            {
+                "type": "tool_usage",
+                "required_tools": ["calculator"],
+                "expected_call_counts": {"calculator": 1},
+                "weight": 0.3,
+            },
+        ],
+    }
+
+    events = [
+        {
+            "event_type": "tool_called",
+            "details": {"tool_name": "calculator"},
+        }
+    ]
+
+    result = run_evaluation_case(
+        actual="The answer is 42.",
+        evaluation_case=evaluation_case,
+        events=events,
+    )
+
+    assert result["passed"] is True
+    assert result["score"] == 1.0
+    assert result["evaluation_name"] == "calculator_agent_test"
+    assert len(result["checks"]) == 3
+
+
+def test_run_evaluation_case_fails_when_required_tool_is_missing():
+    evaluation_case = {
+        "name": "calculator_agent_test",
+        "criteria": [
+            {
+                "type": "exact_match",
+                "expected": "The answer is 42.",
+                "weight": 0.7,
+            },
+            {
+                "type": "tool_usage",
+                "required_tools": ["calculator"],
+                "weight": 0.3,
+            },
+        ],
+    }
+
+    result = run_evaluation_case(
+        actual="The answer is 42.",
+        evaluation_case=evaluation_case,
+        events=[],
+    )
+
+    assert result["passed"] is False
+    assert result["score"] == 0.7
+    assert len(result["failures"]) == 1
+
+
+def test_run_evaluation_case_requires_events_for_tool_usage():
+    evaluation_case = {
+        "name": "calculator_agent_test",
+        "criteria": [
+            {
+                "type": "tool_usage",
+                "required_tools": ["calculator"],
+                "weight": 1.0,
+            }
+        ],
+    }
+
+    with pytest.raises(ValueError, match="Execution events are required"):
+        run_evaluation_case(
+            actual="The answer is 42.",
+            evaluation_case=evaluation_case,
+        )
+
+
+def test_validate_evaluation_case_rejects_invalid_tool_usage_configuration():
+    evaluation_case = {
+        "name": "invalid_tool_test",
+        "criteria": [
+            {
+                "type": "tool_usage",
+                "required_tools": ["calculator"],
+                "expected_call_counts": {"calculator": -1},
+                "weight": 1.0,
+            }
+        ],
+    }
+
+    with pytest.raises(ValueError, match="non-negative integers"):
+        validate_evaluation_case(evaluation_case)
