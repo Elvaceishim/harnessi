@@ -3,6 +3,8 @@ import math
 
 from typing import Any
 
+from app.evaluation.llm_judge import extract_claims, evaluate_claims
+
 def evaluate_exact_match(
     actual: str,
     expected: str,
@@ -186,6 +188,8 @@ def validate_evaluation_case(
             "exact_match",
             "required_keywords",
             "tool_usage",
+            "evidence_references",
+            "semantic_groundedness",
         }
 
         if (
@@ -291,6 +295,8 @@ def run_evaluation_case(
     actual: str,
     evaluation_case: dict[str, Any],
     events: list[dict[str, Any]] | None = None,
+    evidence: list[dict[str, str]] | None = None,
+    cited_source_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """Run configured evaluation criteria against an agent response."""
 
@@ -325,6 +331,29 @@ def run_evaluation_case(
                 required_tools=criterion.get("required_tools"),
                 forbidden_tools=criterion.get("forbidden_tools"),
                 expected_call_counts=criterion.get("expected_call_counts"),
+            )
+
+        elif criterion_type == "evidence_references":
+            if evidence is None or cited_source_ids is None:
+                raise ValueError(
+                    "Evidence and cited source IDs are required "
+                    "for evidence-reference evaluation."
+                )
+
+            result = evaluate_evidence_references(
+                evidence=evidence,
+                cited_source_ids=cited_source_ids,
+            )
+
+        elif criterion_type == "semantic_groundedness":
+            if evidence is None:
+                raise ValueError(
+                    "Evidence is required for semantic-groundedness evaluation."
+                )
+
+            result = evaluate_semantic_groundedness(
+                actual=actual,
+                evidence=evidence,
             )
 
         evaluations.append({
@@ -411,6 +440,107 @@ def evaluate_tool_usage(
     return {
         "passed": len(failures) == 0,
         "score": passed_count / len(checks),
+        "checks": checks,
+        "failures": failures,
+    }
+
+def evaluate_evidence_references(
+    evidence: list[dict[str, str]],
+    cited_source_ids: list[str],
+) -> dict[str, Any]:
+    """Check whether cited source IDs exist in the supplied evidence."""
+
+    if not isinstance(evidence, list):
+        raise ValueError("Evidence must be a list.")
+
+    if not isinstance(cited_source_ids, list) or not cited_source_ids:
+        raise ValueError("At least one cited source ID is required.")
+
+    available_source_ids = set()
+
+    for item in evidence:
+        if not isinstance(item, dict):
+            raise ValueError("Each evidence item must be a dictionary.")
+
+        source_id = item.get("source_id")
+        content = item.get("content")
+
+        if not isinstance(source_id, str) or not source_id.strip():
+            raise ValueError("Every evidence item requires a valid source ID.")
+
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("Every evidence item requires non-empty content.")
+
+        if source_id in available_source_ids:
+            raise ValueError(f"Duplicate evidence source ID: '{source_id}'.")
+
+        available_source_ids.add(source_id)
+
+    if any(
+        not isinstance(source_id, str) or not source_id.strip()
+        for source_id in cited_source_ids
+    ):
+        raise ValueError("Every cited source ID must be a non-empty string.")
+
+    checks = []
+
+    for source_id in cited_source_ids:
+        passed = source_id in available_source_ids
+
+        checks.append({
+            "name": "evidence_reference",
+            "source_id": source_id,
+            "passed": passed,
+        })
+
+    failures = [
+        check for check in checks
+        if not check["passed"]
+    ]
+
+    passed_count = len(checks) - len(failures)
+
+    return {
+        "passed": len(failures) == 0,
+        "score": passed_count / len(checks),
+        "checks": checks,
+        "failures": failures,
+    }
+
+
+def evaluate_semantic_groundedness(
+    actual: str,
+    evidence: list[dict[str, str]],
+) -> dict[str, Any]:
+    """Evaluate whether factual claims in a response are grounded in evidence."""
+
+    claims = extract_claims(actual)
+
+    evaluation = evaluate_claims(
+        claims=claims,
+        evidence=evidence,
+    )
+
+    checks = [
+        {
+            "name": "semantic_groundedness",
+            "claim": result["claim"],
+            "verdict": result["verdict"],
+            "relevant_sources": result["relevant_sources"],
+            "reason": result["reason"],
+            "passed": result["verdict"] == "supported",
+        }
+        for result in evaluation["results"]
+    ]
+
+    failures = [
+        check for check in checks
+        if not check["passed"]
+    ]
+
+    return {
+        "passed": evaluation["passed"],
+        "score": evaluation["score"],
         "checks": checks,
         "failures": failures,
     }
