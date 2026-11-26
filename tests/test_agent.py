@@ -453,3 +453,33 @@ def test_agent_records_tool_budget_failure(monkeypatch):
     )
     assert failure_event["details"]["tool_calls"] == 3
     assert failure_event["details"]["duration_seconds"] >= 0
+
+def test_agent_stops_when_context_budget_is_exceeded(monkeypatch):
+    from app.context.manager import ContextManager
+
+    def mock_generate_completion(messages, tools=None):
+        pytest.fail("LLM should not be called when context exceeds its budget")
+
+    monkeypatch.setattr(
+        "app.agent.agent.generate_completion",
+        mock_generate_completion,
+    )
+
+    monkeypatch.setattr(
+        "app.agent.agent.ContextManager",
+        lambda: ContextManager(max_context_tokens=1),
+    )
+
+    logger = ExecutionLogger()
+
+    result = run_agent(
+        "Explain context engineering.",
+        logger=logger,
+    )
+
+    assert "context budget was exceeded" in result
+
+    events = logger.get_events()
+    assert events[-1]["event_type"] == "execution_failed"
+    assert events[-1]["details"]["reason"] == "context_budget_exceeded"
+    assert events[-1]["details"]["tool_calls"] == 0

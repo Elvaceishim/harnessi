@@ -9,6 +9,7 @@ from app.harness.error_handler import classify_error
 from app.harness.retry_handler import execute_with_retry
 from time import perf_counter
 from app.observability.logger import ExecutionLogger
+from app.context.manager import ContextManager
 
 MAX_TOOL_CALLS_PER_TASK = 3
 
@@ -118,7 +119,7 @@ def run_agent(
     task: str,
     logger: ExecutionLogger | None = None,
 ) -> str:
-    """Execute a task and record its execution lifecycle."""
+    """Execute a task with managed conversation context."""
 
     if not task.strip():
         raise ValueError("Task cannot be empty.")
@@ -129,84 +130,88 @@ def run_agent(
 
     execution_logger.log_event(
         "execution_started",
-        {
-            "task_length": len(task),
-        },
+        {"task_length": len(task)},
     )
 
     try:
         tool_manager = create_tool_manager()
+        context_manager = ContextManager()
 
-        messages = [
-            {
-                "role": "user",
-                "content": task,
-            }
-        ]
+        context_manager.add_message({
+            "role": "user",
+            "content": task,
+        })
 
         while True:
+            if not context_manager.is_within_budget():
+                execution_logger.log_event(
+                    "execution_failed",
+                    {
+                        "reason": "context_budget_exceeded",
+                        "tool_calls": total_tool_calls,
+                        "duration_seconds": perf_counter() - start_time,
+                    },
+                )
+                return (
+                    "I couldn't complete the task because "
+                    "the context budget was exceeded."
+                )
+
             response = generate_completion(
-                messages=messages,
+                messages=context_manager.get_messages(),
                 tools=[CALCULATOR_TOOL],
             )
 
-            # The LLM has completed the task.
             if not response.tool_calls:
                 result = response.content or ""
+
+                context_manager.add_message({
+                    "role": "assistant",
+                    "content": result,
+                })
 
                 execution_logger.log_event(
                     "execution_completed",
                     {
                         "status": "completed",
                         "tool_calls": total_tool_calls,
-                        "duration_seconds": (
-                            perf_counter() - start_time
-                        ),
+                        "duration_seconds": perf_counter() - start_time,
                     },
                 )
-
                 return result
 
-            # Preserve the assistant's tool-call request.
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": response.content,
-                    "tool_calls": [
-                        {
-                            "id": call.id,
-                            "type": "function",
-                            "function": {
-                                "name": call.function.name,
-                                "arguments": call.function.arguments,
-                            },
-                        }
-                        for call in response.tool_calls
-                    ],
-                }
-            )
+            context_manager.add_message({
+                "role": "assistant",
+                "content": response.content,
+                "tool_calls": [
+                    {
+                        "id": call.id,
+                        "type": "function",
+                        "function": {
+                            "name": call.function.name,
+                            "arguments": call.function.arguments,
+                        },
+                    }
+                    for call in response.tool_calls
+                ],
+            })
 
             for call in response.tool_calls:
-
                 if total_tool_calls >= MAX_TOOL_CALLS_PER_TASK:
                     execution_logger.log_event(
                         "execution_failed",
                         {
                             "reason": "tool_execution_budget_exceeded",
                             "tool_calls": total_tool_calls,
-                            "duration_seconds": (
-                                perf_counter() - start_time
-                            ),
+                            "duration_seconds": perf_counter() - start_time,
                         },
                     )
-
                     return (
                         "I couldn't complete the task because "
                         "the maximum tool execution budget was exceeded."
                     )
 
                 total_tool_calls += 1
-
                 tool_name = call.function.name
 
                 execution_logger.log_event(
@@ -222,14 +227,12 @@ def run_agent(
                         tool_name=tool_name,
                         raw_arguments=call.function.arguments,
                     )
-
                     tool_result = execute_tool(
                         tool_manager=tool_manager,
                         tool_name=tool_name,
                         arguments=arguments,
                         logger=execution_logger,
                     )
-
                 except (ValueError, PermissionError) as exc:
                     tool_result = {
                         "success": False,
@@ -258,13 +261,11 @@ def run_agent(
                         },
                     )
 
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": call.id,
-                        "content": json.dumps(tool_result),
-                    }
-                )
+                context_manager.add_message({
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "content": json.dumps(tool_result),
+                })
 
     except Exception:
         execution_logger.log_event(
