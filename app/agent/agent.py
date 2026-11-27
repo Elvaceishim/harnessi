@@ -53,6 +53,8 @@ def create_tool_manager() -> ToolManager:
         "calculator",
         evaluate_expression,
         retry_safe=True,
+        isolated=True,
+        timeout_seconds=5,
     )
     manager.grant_permission("calculator")
 

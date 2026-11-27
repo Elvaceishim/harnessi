@@ -6,7 +6,7 @@ import pytest
 
 from app.agent.agent import run_agent
 from app.observability.logger import ExecutionLogger
-
+from app.harness.tool_manager import ToolManager
 
 def make_tool_call(call_id, expression):
     return SimpleNamespace(
@@ -330,9 +330,17 @@ def test_agent_records_tool_retry_event(monkeypatch):
 
         return 4410
 
-    monkeypatch.setattr(
-        "app.agent.agent.evaluate_expression",
+    manager = ToolManager()
+    manager.register_tool(
+        "calculator",
         flaky_calculator,
+        retry_safe=True,
+    )
+    manager.grant_permission("calculator")
+
+    monkeypatch.setattr(
+        "app.agent.agent.create_tool_manager",
+        lambda: manager,
     )
 
     # Avoid waiting for the real retry delay.

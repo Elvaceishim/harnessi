@@ -2,6 +2,7 @@
 from app.agent.agent import create_tool_manager, execute_tool
 from unittest.mock import patch
 
+import time
 
 def test_successful_tool_execution():
     manager = create_tool_manager()
@@ -136,3 +137,30 @@ def test_retry_safe_tool_succeeds_after_transient_failure():
     assert result["result"] == 442
     assert result["attempts"] == 2
     assert attempts["count"] == 2
+
+def slow_tool(expression: str):
+    time.sleep(2)
+    return 123
+
+
+def test_isolated_tool_times_out():
+    manager = create_tool_manager()
+
+    manager.register_tool(
+        "slow_tool",
+        slow_tool,
+        isolated=True,
+        timeout_seconds=0.1,
+    )
+    manager.grant_permission("slow_tool")
+
+    result = execute_tool(
+        manager,
+        "slow_tool",
+        {"expression": "test"},
+    )
+
+    assert result["success"] is False
+    assert result["error_type"] == "transient"
+    assert result["attempts"] == 1
+    assert "timeout" in result["error"].lower()
