@@ -483,3 +483,48 @@ def test_agent_stops_when_context_budget_is_exceeded(monkeypatch):
     assert events[-1]["event_type"] == "execution_failed"
     assert events[-1]["details"]["reason"] == "context_budget_exceeded"
     assert events[-1]["details"]["tool_calls"] == 0
+
+def test_agent_does_not_execute_tool_when_approval_is_rejected(monkeypatch):
+    responses = [
+        SimpleNamespace(
+            content=None,
+            tool_calls=[make_tool_call("call_approval", "2 + 2")],
+        ),
+        SimpleNamespace(
+            content="The calculation was not run because approval was denied.",
+            tool_calls=None,
+        ),
+    ]
+
+    observed_approval = {}
+
+    def mock_generate_completion(messages, tools=None):
+        return responses.pop(0)
+
+    def reject_tool(tool_name, arguments):
+        observed_approval["tool_name"] = tool_name
+        observed_approval["arguments"] = arguments
+        return False
+
+    def unexpected_tool_execution(*args, **kwargs):
+        pytest.fail("A rejected tool call must not execute")
+
+    monkeypatch.setattr(
+        "app.agent.agent.generate_completion",
+        mock_generate_completion,
+    )
+    monkeypatch.setattr(
+        "app.agent.agent.execute_tool",
+        unexpected_tool_execution,
+    )
+
+    result = run_agent(
+        "Calculate 2 + 2.",
+        approval_callback=reject_tool,
+    )
+
+    assert result == "The calculation was not run because approval was denied."
+    assert observed_approval == {
+        "tool_name": "calculator",
+        "arguments": {"expression": "2 + 2"},
+    }

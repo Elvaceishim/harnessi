@@ -10,6 +10,8 @@ from app.harness.retry_handler import execute_with_retry
 from time import perf_counter
 from app.observability.logger import ExecutionLogger
 from app.context.manager import ContextManager
+from typing import Callable
+
 
 MAX_TOOL_CALLS_PER_TASK = 3
 
@@ -118,8 +120,9 @@ def execute_tool(
 def run_agent(
     task: str,
     logger: ExecutionLogger | None = None,
+    approval_callback: Callable[[str, dict], bool] | None = None,
 ) -> str:
-    """Execute a task with managed conversation context."""
+    """Execute a task with managed context and optional tool approval."""
 
     if not task.strip():
         raise ValueError("Task cannot be empty.")
@@ -227,12 +230,39 @@ def run_agent(
                         tool_name=tool_name,
                         raw_arguments=call.function.arguments,
                     )
-                    tool_result = execute_tool(
-                        tool_manager=tool_manager,
-                        tool_name=tool_name,
-                        arguments=arguments,
-                        logger=execution_logger,
-                    )
+
+                    if approval_callback is not None:
+                        approved = approval_callback(tool_name, arguments)
+                    else:
+                        approved = True
+
+                    if not approved:
+                        tool_result = {
+                            "success": False,
+                            "error": (
+                                "Tool execution was rejected by the "
+                                "approval callback."
+                            ),
+                            "recoverable": False,
+                            "error_type": "approval_rejected",
+                            "attempts": 0,
+                        }
+
+                        execution_logger.log_event(
+                            "tool_approval_rejected",
+                            {
+                                "tool_name": tool_name,
+                                "tool_call_id": call.id,
+                            },
+                        )
+                    else:
+                        tool_result = execute_tool(
+                            tool_manager=tool_manager,
+                            tool_name=tool_name,
+                            arguments=arguments,
+                            logger=execution_logger,
+                        )
+
                 except (ValueError, PermissionError) as exc:
                     tool_result = {
                         "success": False,
