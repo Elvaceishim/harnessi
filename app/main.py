@@ -1,8 +1,8 @@
-from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 from app.agent.agent import run_agent
 from app.observability.logger import ExecutionLogger
 from fastapi import FastAPI, HTTPException, Query
+from app.evaluation.evaluator import run_evaluation_case
 
 app = FastAPI(
     title="Harnessi API",
@@ -22,6 +22,13 @@ class ExecuteResponse(BaseModel):
     execution_id: str
     response: str
     events: list[dict]
+
+class EvaluateRequest(BaseModel):
+    actual: str
+    evaluation_case: dict
+    events: list[dict] | None = None
+    evidence: list[dict[str, str]] | None = None
+    cited_source_ids: list[str] | None = None
 
 
 @app.post("/execute", response_model=ExecuteResponse)
@@ -70,3 +77,16 @@ def list_executions(
         ExecuteResponse(**execution)
         for execution in recent_executions
     ]
+
+@app.post("/evaluate")
+def evaluate_response(request: EvaluateRequest) -> dict:
+    try:
+        return run_evaluation_case(
+            actual=request.actual,
+            evaluation_case=request.evaluation_case,
+            events=request.events,
+            evidence=request.evidence,
+            cited_source_ids=request.cited_source_ids,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

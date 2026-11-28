@@ -91,3 +91,47 @@ def test_list_executions_respects_limit(monkeypatch):
 
     assert response.status_code == 200
     assert len(response.json()) == 1
+
+def test_evaluate_response_returns_evaluation_result():
+    response = client.post(
+        "/evaluate",
+        json={
+            "actual": "The answer is 42.",
+            "evaluation_case": {
+                "name": "calculator_test",
+                "criteria": [
+                    {
+                        "type": "exact_match",
+                        "expected": "The answer is 42.",
+                        "weight": 0.6,
+                    },
+                    {
+                        "type": "required_keywords",
+                        "keywords": ["42", "answer"],
+                        "weight": 0.4,
+                    },
+                ],
+            },
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["evaluation_name"] == "calculator_test"
+    assert body["passed"] is True
+    assert body["score"] == 1.0
+
+
+def test_evaluate_rejects_invalid_evaluation_case():
+    response = client.post(
+        "/evaluate",
+        json={
+            "actual": "42",
+            "evaluation_case": {
+                "name": "invalid_case",
+                "criteria": [],
+            },
+        },
+    )
+
+    assert response.status_code == 400
