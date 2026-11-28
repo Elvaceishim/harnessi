@@ -201,3 +201,34 @@ def test_evaluate_saved_execution_returns_404_for_unknown_id():
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Execution not found."
+
+
+def test_evaluate_response_with_evidence_references():
+    response = client.post(
+        "/evaluate",
+        json={
+            "actual": "Abuja is the capital of Nigeria.",
+            "evaluation_case": {
+                "name": "grounded_response_test",
+                "criteria": [
+                    {
+                        "type": "evidence_references",
+                        "weight": 1.0,
+                    }
+                ],
+            },
+            "evidence": [
+                {
+                    "source_id": "doc-001",
+                    "content": "Abuja is the capital of Nigeria.",
+                }
+            ],
+            "cited_source_ids": ["doc-001"],
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["evaluation_name"] == "grounded_response_test"
+    assert body["passed"] is True
+    assert body["score"] == 1.0
