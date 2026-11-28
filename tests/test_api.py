@@ -164,3 +164,23 @@ def test_evaluate_saved_execution():
     body = response.json()
     assert body["evaluation_name"] == "saved_execution_test"
     assert body["passed"] is True
+
+def test_evaluate_saved_execution_returns_404_for_unknown_id():
+    response = client.post(
+        "/executions/unknown-execution-id/evaluate",
+        json={
+            "evaluation_case": {
+                "name": "saved_execution_test",
+                "criteria": [
+                    {
+                        "type": "required_keywords",
+                        "keywords": ["42"],
+                        "weight": 1.0,
+                    }
+                ],
+            }
+        },
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Execution not found."
