@@ -58,3 +58,36 @@ def test_get_unknown_execution_returns_404():
     response = client.get("/executions/unknown-id")
 
     assert response.status_code == 404
+
+def test_list_executions_returns_recent_executions(monkeypatch):
+    def fake_run_agent(task, logger):
+        logger.log_event("execution_completed", {"status": "completed"})
+        return f"Response for: {task}"
+
+    monkeypatch.setattr(main, "run_agent", fake_run_agent)
+
+    first = client.post("/execute", json={"task": "First task"}).json()
+    second = client.post("/execute", json={"task": "Second task"}).json()
+
+    response = client.get("/executions")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body) >= 2
+    assert body[0]["execution_id"] == second["execution_id"]
+    assert body[1]["execution_id"] == first["execution_id"]
+
+
+def test_list_executions_respects_limit(monkeypatch):
+    def fake_run_agent(task, logger):
+        return f"Response for: {task}"
+
+    monkeypatch.setattr(main, "run_agent", fake_run_agent)
+
+    client.post("/execute", json={"task": "First task"})
+    client.post("/execute", json={"task": "Second task"})
+
+    response = client.get("/executions?limit=1")
+
+    assert response.status_code == 200
+    assert len(response.json()) == 1

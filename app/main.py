@@ -1,9 +1,8 @@
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
-
 from app.agent.agent import run_agent
 from app.observability.logger import ExecutionLogger
-
+from fastapi import FastAPI, HTTPException, Query
 
 app = FastAPI(
     title="Harnessi API",
@@ -59,3 +58,15 @@ def get_execution(execution_id: str) -> ExecuteResponse:
         )
 
     return ExecuteResponse(**execution)
+
+@app.get("/executions", response_model=list[ExecuteResponse])
+def list_executions(
+    limit: int = Query(default=20, ge=1, le=100),
+) -> list[ExecuteResponse]:
+    recent_executions = list(execution_history.values())[-limit:]
+    recent_executions.reverse()
+
+    return [
+        ExecuteResponse(**execution)
+        for execution in recent_executions
+    ]
