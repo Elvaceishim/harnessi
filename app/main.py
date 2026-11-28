@@ -30,6 +30,11 @@ class EvaluateRequest(BaseModel):
     evidence: list[dict[str, str]] | None = None
     cited_source_ids: list[str] | None = None
 
+class EvaluateExecutionRequest(BaseModel):
+    evaluation_case: dict
+    evidence: list[dict[str, str]] | None = None
+    cited_source_ids: list[str] | None = None
+
 
 @app.post("/execute", response_model=ExecuteResponse)
 def execute_task(request: ExecuteRequest) -> ExecuteResponse:
@@ -85,6 +90,30 @@ def evaluate_response(request: EvaluateRequest) -> dict:
             actual=request.actual,
             evaluation_case=request.evaluation_case,
             events=request.events,
+            evidence=request.evidence,
+            cited_source_ids=request.cited_source_ids,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+@app.post("/executions/{execution_id}/evaluate")
+def evaluate_saved_execution(
+    execution_id: str,
+    request: EvaluateExecutionRequest,
+) -> dict:
+    execution = execution_history.get(execution_id)
+
+    if execution is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Execution not found.",
+        )
+
+    try:
+        return run_evaluation_case(
+            actual=execution["response"],
+            evaluation_case=request.evaluation_case,
+            events=execution["events"],
             evidence=request.evidence,
             cited_source_ids=request.cited_source_ids,
         )

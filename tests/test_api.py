@@ -135,3 +135,32 @@ def test_evaluate_rejects_invalid_evaluation_case():
     )
 
     assert response.status_code == 400
+
+def test_evaluate_saved_execution():
+    execution_response = client.post(
+        "/execute",
+        json={"task": "What is 6 times 7?"},
+    )
+    assert execution_response.status_code == 200
+    execution = execution_response.json()
+
+    response = client.post(
+        f"/executions/{execution['execution_id']}/evaluate",
+        json={
+            "evaluation_case": {
+                "name": "saved_execution_test",
+                "criteria": [
+                    {
+                        "type": "required_keywords",
+                        "keywords": ["42"],
+                        "weight": 1.0,
+                    }
+                ],
+            }
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["evaluation_name"] == "saved_execution_test"
+    assert body["passed"] is True
