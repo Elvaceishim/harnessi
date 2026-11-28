@@ -136,10 +136,20 @@ def test_evaluate_rejects_invalid_evaluation_case():
 
     assert response.status_code == 400
 
-def test_evaluate_saved_execution():
+def test_evaluate_saved_execution(monkeypatch):
+    def fake_run_agent(task, logger):
+        logger.log_event(
+            "tool_called",
+            {"tool_name": "calculator"},
+        )
+        logger.log_event("execution_completed", {"status": "completed"})
+        return "The answer is 42."
+
+    monkeypatch.setattr(main, "run_agent", fake_run_agent)
+
     execution_response = client.post(
         "/execute",
-        json={"task": "What is 6 times 7?"},
+        json={"task": "Calculate 6 times 7"},
     )
     assert execution_response.status_code == 200
     execution = execution_response.json()
@@ -151,10 +161,16 @@ def test_evaluate_saved_execution():
                 "name": "saved_execution_test",
                 "criteria": [
                     {
-                        "type": "required_keywords",
-                        "keywords": ["42"],
-                        "weight": 1.0,
-                    }
+                        "type": "exact_match",
+                        "expected": "The answer is 42.",
+                        "weight": 0.7,
+                    },
+                    {
+                        "type": "tool_usage",
+                        "required_tools": ["calculator"],
+                        "expected_call_counts": {"calculator": 1},
+                        "weight": 0.3,
+                    },
                 ],
             }
         },
@@ -164,6 +180,7 @@ def test_evaluate_saved_execution():
     body = response.json()
     assert body["evaluation_name"] == "saved_execution_test"
     assert body["passed"] is True
+    assert body["score"] == 1.0
 
 def test_evaluate_saved_execution_returns_404_for_unknown_id():
     response = client.post(
