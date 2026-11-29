@@ -3,6 +3,7 @@ from app.agent.agent import run_agent
 from app.observability.logger import ExecutionLogger
 from fastapi import FastAPI, HTTPException, Query
 from app.evaluation.evaluator import run_evaluation_case
+from app.storage.execution_store import ExecutionStore
 
 app = FastAPI(
     title="Harnessi API",
@@ -10,8 +11,8 @@ app = FastAPI(
     version="0.1.0",
 )
 
-# Temporary store. Entries disappear when the server restarts.
-execution_history: dict[str, dict] = {}
+# Persistent SQLite store for execution history.
+execution_store = ExecutionStore()
 
 
 class ExecuteRequest(BaseModel):
@@ -54,14 +55,14 @@ def execute_task(request: ExecuteRequest) -> ExecuteResponse:
         events=logger.get_events(),
     )
 
-    execution_history[execution.execution_id] = execution.model_dump()
+    execution_store.save(execution.model_dump())
 
     return execution
 
 
 @app.get("/executions/{execution_id}", response_model=ExecuteResponse)
 def get_execution(execution_id: str) -> ExecuteResponse:
-    execution = execution_history.get(execution_id)
+    execution = execution_store.get(execution_id)
 
     if execution is None:
         raise HTTPException(
@@ -75,8 +76,7 @@ def get_execution(execution_id: str) -> ExecuteResponse:
 def list_executions(
     limit: int = Query(default=20, ge=1, le=100),
 ) -> list[ExecuteResponse]:
-    recent_executions = list(execution_history.values())[-limit:]
-    recent_executions.reverse()
+    recent_executions = execution_store.list_recent(limit)
 
     return [
         ExecuteResponse(**execution)
@@ -101,7 +101,7 @@ def evaluate_saved_execution(
     execution_id: str,
     request: EvaluateExecutionRequest,
 ) -> dict:
-    execution = execution_history.get(execution_id)
+    execution = execution_store.get(execution_id)
 
     if execution is None:
         raise HTTPException(
