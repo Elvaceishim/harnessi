@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 
@@ -10,37 +11,52 @@ class ExecutionStore:
         self._initialize_database()
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.database_path)
+        connection = sqlite3.connect(self.database_path, timeout=5.0)
         connection.row_factory = sqlite3.Row
         return connection
 
     def _initialize_database(self) -> None:
-        with self._connect() as connection:
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS executions (
-                    execution_id TEXT PRIMARY KEY,
-                    execution_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        with closing(self._connect()) as connection:
+            connection.execute("PRAGMA journal_mode=WAL")
+            with connection:
+                connection.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS executions (
+                        execution_id TEXT PRIMARY KEY,
+                        execution_json TEXT NOT NULL,
+                        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
                 )
-                """
-            )
 
     def save(self, execution: dict) -> None:
-        with self._connect() as connection:
-            connection.execute(
-                """
-                INSERT OR REPLACE INTO executions (execution_id, execution_json)
-                VALUES (?, ?)
-                """,
-                (
-                    execution["execution_id"],
-                    json.dumps(execution),
-                ),
+        execution_id = execution.get("execution_id")
+
+        if not isinstance(execution_id, str) or not execution_id.strip():
+            raise ValueError(
+                "Execution must contain a non-empty 'execution_id'."
             )
 
+        with closing(self._connect()) as connection:
+            try:
+                with connection:
+                    connection.execute(
+                        """
+                        INSERT INTO executions (execution_id, execution_json)
+                        VALUES (?, ?)
+                        """,
+                        (
+                            execution_id,
+                            json.dumps(execution),
+                        ),
+                    )
+            except sqlite3.IntegrityError as exc:
+                raise ValueError(
+                    f"Execution '{execution_id}' already exists."
+                ) from exc
+
     def get(self, execution_id: str) -> dict | None:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection:
             row = connection.execute(
                 """
                 SELECT execution_json
@@ -56,7 +72,10 @@ class ExecutionStore:
         return json.loads(row["execution_json"])
 
     def list_recent(self, limit: int = 20) -> list[dict]:
-        with self._connect() as connection:
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+            raise ValueError("Limit must be a positive integer.")
+
+        with closing(self._connect()) as connection:
             rows = connection.execute(
                 """
                 SELECT execution_json
