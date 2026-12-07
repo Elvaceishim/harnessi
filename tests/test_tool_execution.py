@@ -77,7 +77,7 @@ def test_tool_execution_handles_internal_error():
     )
     assert "Sensitive internal details" not in result["error"]
 
-def test_tool_execution_retries_transient_failure():
+def test_non_retry_safe_tool_does_not_retry_transient_failure():
     manager = create_tool_manager()
 
     attempts = {"count": 0}

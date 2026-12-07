@@ -526,8 +526,11 @@ def test_agent_does_not_execute_tool_when_approval_is_rejected(monkeypatch):
         unexpected_tool_execution,
     )
 
+    logger = ExecutionLogger()
+
     result = run_agent(
         "Calculate 2 + 2.",
+        logger=logger,
         approval_callback=reject_tool,
     )
 
@@ -536,3 +539,60 @@ def test_agent_does_not_execute_tool_when_approval_is_rejected(monkeypatch):
         "tool_name": "calculator",
         "arguments": {"expression": "2 + 2"},
     }
+
+    events = logger.get_events()
+    event_types = [event["event_type"] for event in events]
+    assert "tool_approval_rejected" in event_types
+    assert "tool_failed" in event_types
+    tool_failed_event = next(
+        event for event in events if event["event_type"] == "tool_failed"
+    )
+    assert tool_failed_event["details"]["error_type"] == "approval_rejected"
+
+
+def test_agent_executes_tool_when_approval_is_granted(monkeypatch):
+    responses = [
+        SimpleNamespace(
+            content=None,
+            tool_calls=[make_tool_call("call_approved", "2 + 2")],
+        ),
+        SimpleNamespace(
+            content="The answer is 4.",
+            tool_calls=None,
+        ),
+    ]
+
+    observed_approval = {}
+
+    def mock_generate_completion(messages, tools=None):
+        return responses.pop(0)
+
+    def approve_tool(tool_name, arguments):
+        observed_approval["tool_name"] = tool_name
+        observed_approval["arguments"] = arguments
+        return True
+
+    monkeypatch.setattr(
+        "app.agent.agent.generate_completion",
+        mock_generate_completion,
+    )
+
+    logger = ExecutionLogger()
+
+    result = run_agent(
+        "Calculate 2 + 2.",
+        logger=logger,
+        approval_callback=approve_tool,
+    )
+
+    assert result == "The answer is 4."
+    assert observed_approval == {
+        "tool_name": "calculator",
+        "arguments": {"expression": "2 + 2"},
+    }
+
+    events = logger.get_events()
+    event_types = [event["event_type"] for event in events]
+    assert "tool_called" in event_types
+    assert "tool_succeeded" in event_types
+    assert "tool_approval_rejected" not in event_types

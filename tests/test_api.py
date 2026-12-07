@@ -320,3 +320,97 @@ def test_evaluate_returns_500_on_unexpected_error(monkeypatch):
     assert response.json()["detail"] == (
         "Evaluation failed due to an internal error."
     )
+
+
+def test_execute_rejects_whitespace_only_task():
+    response = client.post(
+        "/execute",
+        json={"task": "   "},
+    )
+
+    assert response.status_code == 400
+    assert "Task cannot be empty." in response.json()["detail"]
+
+
+def test_list_executions_returns_empty_list_when_no_executions():
+    response = client.get("/executions")
+
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+@pytest.mark.parametrize("limit", [0, 101])
+def test_list_executions_rejects_invalid_limit(limit):
+    response = client.get(f"/executions?limit={limit}")
+
+    assert response.status_code == 422
+
+
+def test_evaluate_saved_execution_rejects_invalid_evaluation_case(monkeypatch):
+    def fake_run_agent(task, logger):
+        logger.log_event("execution_completed", {"status": "completed"})
+        return "The answer is 42."
+
+    monkeypatch.setattr(main, "run_agent", fake_run_agent)
+
+    execution_response = client.post(
+        "/execute",
+        json={"task": "Calculate 6 times 7"},
+    )
+    assert execution_response.status_code == 200
+    execution_id = execution_response.json()["execution_id"]
+
+    response = client.post(
+        f"/executions/{execution_id}/evaluate",
+        json={
+            "evaluation_case": {
+                "name": "invalid_saved_case",
+                "criteria": [],
+            }
+        },
+    )
+
+    assert response.status_code == 400
+
+
+def test_evaluate_saved_execution_with_evidence_references(monkeypatch):
+    def fake_run_agent(task, logger):
+        logger.log_event("execution_completed", {"status": "completed"})
+        return "Abuja is the capital of Nigeria."
+
+    monkeypatch.setattr(main, "run_agent", fake_run_agent)
+
+    execution_response = client.post(
+        "/execute",
+        json={"task": "What is the capital of Nigeria?"},
+    )
+    assert execution_response.status_code == 200
+    execution_id = execution_response.json()["execution_id"]
+
+    response = client.post(
+        f"/executions/{execution_id}/evaluate",
+        json={
+            "evaluation_case": {
+                "name": "saved_grounded_test",
+                "criteria": [
+                    {
+                        "type": "evidence_references",
+                        "weight": 1.0,
+                    }
+                ],
+            },
+            "evidence": [
+                {
+                    "source_id": "doc-001",
+                    "content": "Abuja is the capital of Nigeria.",
+                }
+            ],
+            "cited_source_ids": ["doc-001"],
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["evaluation_name"] == "saved_grounded_test"
+    assert body["passed"] is True
+    assert body["score"] == 1.0

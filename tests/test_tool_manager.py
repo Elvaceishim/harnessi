@@ -68,3 +68,31 @@ def test_register_tool_as_retry_safe(manager):
 
 def test_tools_are_not_retry_safe_by_default(manager):
     assert manager.is_retry_safe("calculator") is False
+
+
+@pytest.mark.parametrize("timeout", [0, -1])
+def test_reject_non_positive_timeout_for_isolated_tool(manager, timeout):
+    with pytest.raises(ValueError, match="greater than zero"):
+        manager.register_tool(
+            "isolated_calc",
+            evaluate_expression,
+            isolated=True,
+            timeout_seconds=timeout,
+        )
+
+
+def test_isolated_tool_propagates_exception():
+    tool_manager = ToolManager()
+    tool_manager.register_tool(
+        "calculator",
+        evaluate_expression,
+        isolated=True,
+        timeout_seconds=5,
+    )
+    tool_manager.grant_permission("calculator")
+
+    with pytest.raises(ValueError, match="Unsupported mathematical operation"):
+        tool_manager.execute(
+            "calculator",
+            {"expression": "2 ** 5"},
+        )
