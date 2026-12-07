@@ -1,9 +1,18 @@
+import pytest
 from fastapi.testclient import TestClient
 
 import app.main as main
+from app.storage.execution_store import ExecutionStore
 
 
 client = TestClient(main.app)
+
+
+@pytest.fixture(autouse=True)
+def isolated_execution_store(monkeypatch, tmp_path):
+    store = ExecutionStore(str(tmp_path / "test_harnessi.db"))
+    monkeypatch.setattr(main, "execution_store", store)
+    return store
 
 
 def test_execute_returns_response_and_events(monkeypatch):
@@ -73,7 +82,7 @@ def test_list_executions_returns_recent_executions(monkeypatch):
 
     assert response.status_code == 200
     body = response.json()
-    assert len(body) >= 2
+    assert len(body) == 2
     assert body[0]["execution_id"] == second["execution_id"]
     assert body[1]["execution_id"] == first["execution_id"]
 
