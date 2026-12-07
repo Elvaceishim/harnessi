@@ -414,3 +414,48 @@ def test_evaluate_saved_execution_with_evidence_references(monkeypatch):
     assert body["evaluation_name"] == "saved_grounded_test"
     assert body["passed"] is True
     assert body["score"] == 1.0
+
+
+def test_root_serves_dashboard_html():
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+    assert "Harnessi" in response.text
+
+
+def test_execute_persists_task_field(monkeypatch):
+    def fake_run_agent(task, logger):
+        logger.log_event("execution_completed", {"status": "completed"})
+        return "Task persisted"
+
+    monkeypatch.setattr(main, "run_agent", fake_run_agent)
+
+    execute_response = client.post(
+        "/execute",
+        json={"task": "Run a test task"},
+    )
+
+    assert execute_response.status_code == 200
+    body = execute_response.json()
+    assert body["task"] == "Run a test task"
+
+    history_response = client.get(f"/executions/{body['execution_id']}")
+    assert history_response.status_code == 200
+    assert history_response.json()["task"] == "Run a test task"
+
+
+def test_get_execution_handles_legacy_record_without_task(isolated_execution_store):
+    isolated_execution_store.save({
+        "execution_id": "legacy-001",
+        "response": "Old response",
+        "events": [],
+    })
+
+    response = client.get("/executions/legacy-001")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["execution_id"] == "legacy-001"
+    assert body["task"] is None
+    assert body["response"] == "Old response"

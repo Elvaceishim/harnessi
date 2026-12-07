@@ -1,7 +1,10 @@
 import sqlite3
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.agent.agent import run_agent
@@ -9,14 +12,23 @@ from app.evaluation.evaluator import run_evaluation_case
 from app.observability.logger import ExecutionLogger
 from app.storage.execution_store import ExecutionStore
 
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
 app = FastAPI(
     title="Harnessi API",
     description="API for executing tasks with the Harnessi agent.",
     version="0.1.0",
 )
 
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
 # Persistent SQLite store for execution history.
 execution_store = ExecutionStore()
+
+
+@app.get("/", include_in_schema=False)
+def serve_dashboard() -> FileResponse:
+    return FileResponse(STATIC_DIR / "index.html")
 
 
 class ExecuteRequest(BaseModel):
@@ -25,6 +37,7 @@ class ExecuteRequest(BaseModel):
 
 class ExecuteResponse(BaseModel):
     execution_id: str
+    task: str | None = None
     response: str
     events: list[dict]
 
@@ -81,6 +94,7 @@ def execute_task(request: ExecuteRequest) -> ExecuteResponse:
     except Exception as exc:
         failed_execution = ExecuteResponse(
             execution_id=logger.execution_id,
+            task=request.task,
             response="",
             events=logger.get_events(),
         )
@@ -98,6 +112,7 @@ def execute_task(request: ExecuteRequest) -> ExecuteResponse:
 
     execution = ExecuteResponse(
         execution_id=logger.execution_id,
+        task=request.task,
         response=result,
         events=logger.get_events(),
     )

@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Harnessi — Developer Console</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+            <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+            <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+            <path d="M14 17.5h7M17.5 14v7"></path>
+          </svg>
+        </div>
+        <div>
+          <h1>Harnessi</h1>
+          <p class="subtitle">AI Agent Execution, Observability &amp; Evaluation Console</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <span id="history-count-badge" class="pill pill-muted">0 runs loaded</span>
+        <button id="refresh-history-btn" type="button" class="btn btn-secondary">
+          Refresh
+        </button>
+        <a href="/docs" target="_blank" rel="noopener noreferrer" class="btn btn-ghost">
+          API Docs ↗
+        </a>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <aside class="sidebar" aria-label="Execution History">
+        <div class="sidebar-header">
+          <div class="sidebar-title-row">
+            <h2>Execution History</h2>
+            <label class="limit-control">
+              <span>Limit</span>
+              <select id="history-limit-select" aria-label="History limit">
+                <option value="20" selected>20</option>
+                <option value="50">50</option>
+                <option value="100">100</option>
+              </select>
+            </label>
+          </div>
+          <input
+            id="history-filter-input"
+            type="search"
+            class="input"
+            placeholder="Filter by task, ID, or response..."
+            autocomplete="off"
+          />
+        </div>
+
+        <div id="history-error" class="alert alert-error hidden" role="alert"></div>
+        <div id="history-list" class="history-list">
+          <div class="empty-state">Loading execution history...</div>
+        </div>
+      </aside>
+
+      <main class="main-panel">
+        <section class="card runner-card">
+          <div class="card-header">
+            <div>
+              <h2>Task Runner</h2>
+              <p class="card-subtitle">Execute a task through the Harnessi agent and persist its full trace.</p>
+            </div>
+            <span id="run-timer" class="mono timer-badge hidden">0.0s</span>
+          </div>
+
+          <div class="preset-row" aria-label="Task presets">
+            <span class="preset-label">Presets:</span>
+            <button type="button" class="chip" data-task-preset="calc">
+              Calculator (245 × 18)
+            </button>
+            <button type="button" class="chip" data-task-preset="fail">
+              Unsupported Op (245 ** 18)
+            </button>
+            <button type="button" class="chip" data-task-preset="direct">
+              Direct Response
+            </button>
+          </div>
+
+          <form id="execute-form" class="runner-form">
+            <textarea
+              id="task-input"
+              class="textarea"
+              rows="3"
+              placeholder="Enter an agent task, e.g. Use the calculator tool to compute 245 * 18."
+              required
+            ></textarea>
+            <div class="runner-footer">
+              <span class="hint">Dispatches <code class="mono">POST /execute</code> and persists to SQLite.</span>
+              <button id="run-agent-btn" type="submit" class="btn btn-primary">
+                Run Agent
+              </button>
+            </div>
+          </form>
+
+          <div id="runner-error" class="alert alert-error hidden" role="alert"></div>
+        </section>
+
+        <section class="card inspector-card">
+          <div class="card-header">
+            <div>
+              <h2>Execution Inspector</h2>
+              <p class="card-subtitle">Inspect agent output, tool calls, and inter-event timings.</p>
+            </div>
+            <div id="inspector-badges" class="badge-group hidden"></div>
+          </div>
+
+          <div id="inspector-empty" class="empty-state">
+            Select an execution from the history sidebar or run a new task above.
+          </div>
+
+          <div id="inspector-content" class="inspector-content hidden">
+            <div class="meta-bar">
+              <div class="meta-id-group">
+                <span class="meta-label">Execution ID</span>
+                <code id="inspected-id" class="mono id-code"></code>
+                <button id="copy-id-btn" type="button" class="btn btn-xs btn-secondary">
+                  Copy
+                </button>
+              </div>
+              <button id="use-in-eval-btn" type="button" class="btn btn-xs btn-secondary">
+                Evaluate This Run ↓
+              </button>
+            </div>
+
+            <div class="detail-grid">
+              <div class="detail-box">
+                <span class="meta-label">Task</span>
+                <p id="inspected-task" class="detail-text"></p>
+              </div>
+              <div class="detail-box">
+                <span class="meta-label">Agent Response</span>
+                <pre id="inspected-response" class="response-pre"></pre>
+              </div>
+            </div>
+
+            <div class="timeline-section">
+              <div class="timeline-header">
+                <h3>Event Timeline</h3>
+                <span id="timeline-count" class="pill pill-muted">0 events</span>
+              </div>
+              <ol id="event-timeline" class="timeline"></ol>
+            </div>
+          </div>
+        </section>
+
+        <section id="evaluation-workbench" class="card eval-card">
+          <div class="card-header">
+            <div>
+              <h2>Evaluation Workbench</h2>
+              <p class="card-subtitle">Score a saved execution trace or test any custom response against criteria.</p>
+            </div>
+
+            <div class="segmented" role="tablist" aria-label="Evaluation mode">
+              <button
+                id="mode-saved-btn"
+                type="button"
+                class="segmented-btn active"
+                data-eval-mode="saved"
+              >
+                Saved Execution
+              </button>
+              <button
+                id="mode-custom-btn"
+                type="button"
+                class="segmented-btn"
+                data-eval-mode="custom"
+              >
+                Custom Response
+              </button>
+            </div>
+          </div>
+
+          <div class="preset-row" aria-label="Evaluation presets">
+            <span class="preset-label">Templates:</span>
+            <button type="button" class="chip" data-eval-preset="exact_keywords">
+              Exact Match + Keywords
+            </button>
+            <button type="button" class="chip" data-eval-preset="tool_usage">
+              Tool Usage
+            </button>
+            <button type="button" class="chip" data-eval-preset="evidence">
+              Evidence References
+            </button>
+            <button type="button" class="chip" data-eval-preset="groundedness">
+              Semantic Groundedness
+            </button>
+          </div>
+
+          <form id="evaluate-form" class="eval-form">
+            <div id="saved-target-banner" class="target-banner">
+              Target Execution: <code id="eval-target-id" class="mono">None selected</code>
+            </div>
+
+            <div id="custom-actual-group" class="field-group hidden">
+              <label for="eval-actual-input" class="field-label">Actual Response</label>
+              <textarea
+                id="eval-actual-input"
+                class="textarea"
+                rows="2"
+                placeholder="Response text to evaluate..."
+              ></textarea>
+            </div>
+
+            <div class="field-group">
+              <label for="eval-case-input" class="field-label">
+                Evaluation Case <span class="hint">(JSON)</span>
+              </label>
+              <textarea id="eval-case-input" class="textarea mono code-area" rows="8"></textarea>
+            </div>
+
+            <div class="eval-optional-grid">
+              <div class="field-group">
+                <label for="eval-evidence-input" class="field-label">
+                  Evidence <span class="hint">(optional JSON array)</span>
+                </label>
+                <textarea
+                  id="eval-evidence-input"
+                  class="textarea mono code-area"
+                  rows="4"
+                  placeholder='[{"source_id": "doc-001", "content": "..."}]'
+                ></textarea>
+              </div>
+              <div class="field-group">
+                <label for="eval-cited-input" class="field-label">
+                  Cited Source IDs <span class="hint">(optional JSON array)</span>
+                </label>
+                <textarea
+                  id="eval-cited-input"
+                  class="textarea mono code-area"
+                  rows="4"
+                  placeholder='["doc-001"]'
+                ></textarea>
+              </div>
+            </div>
+
+            <div class="runner-footer">
+              <span id="eval-endpoint-hint" class="hint">
+                Dispatches <code class="mono">POST /executions/{id}/evaluate</code>
+              </span>
+              <button id="run-eval-btn" type="submit" class="btn btn-primary">
+                Run Evaluation
+              </button>
+            </div>
+          </form>
+
+          <div id="eval-error" class="alert alert-error hidden" role="alert"></div>
+
+          <div id="eval-results" class="eval-results hidden">
+            <div class="eval-summary">
+              <div class="eval-summary-left">
+                <span id="eval-verdict-badge" class="pill">PASS</span>
+                <strong id="eval-result-name"></strong>
+              </div>
+              <div class="score-readout">
+                <span class="meta-label">Weighted Score</span>
+                <span id="eval-score-text" class="mono score-value">100%</span>
+              </div>
+            </div>
+
+            <div class="score-bar-track" aria-hidden="true">
+              <div id="eval-score-bar" class="score-bar-fill"></div>
+            </div>
+
+            <div id="eval-checks-list" class="checks-list"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
