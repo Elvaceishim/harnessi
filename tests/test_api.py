@@ -1,3 +1,5 @@
+import sqlite3
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -241,3 +243,80 @@ def test_evaluate_response_with_evidence_references():
     assert body["evaluation_name"] == "grounded_response_test"
     assert body["passed"] is True
     assert body["score"] == 1.0
+
+
+def test_execute_persists_failed_execution_and_returns_500(monkeypatch):
+    captured = {}
+
+    def fake_run_agent(task, logger):
+        captured["execution_id"] = logger.execution_id
+        logger.log_event("execution_started", {"task_length": len(task)})
+        logger.log_event(
+            "execution_failed",
+            {"reason": "unexpected_execution_error"},
+        )
+        raise ConnectionError("LLM unavailable")
+
+    monkeypatch.setattr(main, "run_agent", fake_run_agent)
+
+    response = client.post(
+        "/execute",
+        json={"task": "Run a failing task"},
+    )
+
+    assert response.status_code == 500
+    execution_id = captured["execution_id"]
+    assert execution_id in response.json()["detail"]
+
+    saved_response = client.get(f"/executions/{execution_id}")
+    assert saved_response.status_code == 200
+    saved_body = saved_response.json()
+    assert saved_body["execution_id"] == execution_id
+    assert saved_body["response"] == ""
+    assert saved_body["events"][-1]["event_type"] == "execution_failed"
+
+
+def test_get_execution_returns_500_on_storage_error(monkeypatch):
+    def fail_get(execution_id):
+        raise sqlite3.OperationalError("database unavailable")
+
+    monkeypatch.setattr(main.execution_store, "get", fail_get)
+
+    response = client.get("/executions/some-id")
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == "Execution storage unavailable."
+
+
+def test_evaluate_returns_500_on_unexpected_error(monkeypatch):
+    def fail_evaluate(**kwargs):
+        raise RuntimeError("LLM judge failed")
+
+    monkeypatch.setattr(main, "run_evaluation_case", fail_evaluate)
+
+    response = client.post(
+        "/evaluate",
+        json={
+            "actual": "Abuja is the capital of Nigeria.",
+            "evaluation_case": {
+                "name": "judge_failure_test",
+                "criteria": [
+                    {
+                        "type": "semantic_groundedness",
+                        "weight": 1.0,
+                    }
+                ],
+            },
+            "evidence": [
+                {
+                    "source_id": "doc-001",
+                    "content": "Abuja is the capital of Nigeria.",
+                }
+            ],
+        },
+    )
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == (
+        "Evaluation failed due to an internal error."
+    )

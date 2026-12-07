@@ -1,8 +1,12 @@
-from pydantic import BaseModel, Field
-from app.agent.agent import run_agent
-from app.observability.logger import ExecutionLogger
+import sqlite3
+from typing import Any
+
 from fastapi import FastAPI, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from app.agent.agent import run_agent
 from app.evaluation.evaluator import run_evaluation_case
+from app.observability.logger import ExecutionLogger
 from app.storage.execution_store import ExecutionStore
 
 app = FastAPI(
@@ -37,6 +41,32 @@ class EvaluateExecutionRequest(BaseModel):
     cited_source_ids: list[str] | None = None
 
 
+class EvaluationResponse(BaseModel):
+    evaluation_name: str
+    passed: bool
+    score: float
+    checks: list[dict[str, Any]]
+    failures: list[dict[str, Any]]
+
+
+def _get_saved_execution(execution_id: str) -> dict:
+    try:
+        execution = execution_store.get(execution_id)
+    except sqlite3.Error as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Execution storage unavailable.",
+        ) from exc
+
+    if execution is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Execution not found.",
+        )
+
+    return execution
+
+
 @app.post("/execute", response_model=ExecuteResponse)
 def execute_task(request: ExecuteRequest) -> ExecuteResponse:
     logger = ExecutionLogger()
@@ -48,6 +78,23 @@ def execute_task(request: ExecuteRequest) -> ExecuteResponse:
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        failed_execution = ExecuteResponse(
+            execution_id=logger.execution_id,
+            response="",
+            events=logger.get_events(),
+        )
+        try:
+            execution_store.save(failed_execution.model_dump())
+        except sqlite3.Error:
+            pass
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                f"Agent execution failed. Inspect execution "
+                f"'{logger.execution_id}' for details."
+            ),
+        ) from exc
 
     execution = ExecuteResponse(
         execution_id=logger.execution_id,
@@ -55,38 +102,45 @@ def execute_task(request: ExecuteRequest) -> ExecuteResponse:
         events=logger.get_events(),
     )
 
-    execution_store.save(execution.model_dump())
+    try:
+        execution_store.save(execution.model_dump())
+    except sqlite3.Error as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Execution storage unavailable.",
+        ) from exc
 
     return execution
 
 
 @app.get("/executions/{execution_id}", response_model=ExecuteResponse)
 def get_execution(execution_id: str) -> ExecuteResponse:
-    execution = execution_store.get(execution_id)
-
-    if execution is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Execution not found.",
-        )
-
+    execution = _get_saved_execution(execution_id)
     return ExecuteResponse(**execution)
+
 
 @app.get("/executions", response_model=list[ExecuteResponse])
 def list_executions(
     limit: int = Query(default=20, ge=1, le=100),
 ) -> list[ExecuteResponse]:
-    recent_executions = execution_store.list_recent(limit)
+    try:
+        recent_executions = execution_store.list_recent(limit)
+    except sqlite3.Error as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Execution storage unavailable.",
+        ) from exc
 
     return [
         ExecuteResponse(**execution)
         for execution in recent_executions
     ]
 
-@app.post("/evaluate")
-def evaluate_response(request: EvaluateRequest) -> dict:
+
+@app.post("/evaluate", response_model=EvaluationResponse)
+def evaluate_response(request: EvaluateRequest) -> EvaluationResponse:
     try:
-        return run_evaluation_case(
+        result = run_evaluation_case(
             actual=request.actual,
             evaluation_case=request.evaluation_case,
             events=request.events,
@@ -95,22 +149,27 @@ def evaluate_response(request: EvaluateRequest) -> dict:
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Evaluation failed due to an internal error.",
+        ) from exc
 
-@app.post("/executions/{execution_id}/evaluate")
+    return EvaluationResponse(**result)
+
+
+@app.post(
+    "/executions/{execution_id}/evaluate",
+    response_model=EvaluationResponse,
+)
 def evaluate_saved_execution(
     execution_id: str,
     request: EvaluateExecutionRequest,
-) -> dict:
-    execution = execution_store.get(execution_id)
-
-    if execution is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Execution not found.",
-        )
+) -> EvaluationResponse:
+    execution = _get_saved_execution(execution_id)
 
     try:
-        return run_evaluation_case(
+        result = run_evaluation_case(
             actual=execution["response"],
             evaluation_case=request.evaluation_case,
             events=execution["events"],
@@ -119,3 +178,10 @@ def evaluate_saved_execution(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Evaluation failed due to an internal error.",
+        ) from exc
+
+    return EvaluationResponse(**result)

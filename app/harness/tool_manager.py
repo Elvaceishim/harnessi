@@ -53,12 +53,6 @@ class ToolManager:
         if retry_safe:
             self.retry_safe_tools.add(name)
 
-        if isolated:
-            if timeout_seconds <= 0:
-                raise ValueError("Tool timeout must be greater than zero.")
-
-            self.isolated_tools[name] = timeout_seconds
-
     def grant_permission(self, name: str) -> None:
         if name not in self.tools:
             raise ValueError(f"Tool '{name}' is not registered.")
